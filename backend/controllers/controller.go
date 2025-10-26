@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -24,263 +23,278 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	googleOauth2 "google.golang.org/api/oauth2/v2"
+
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
-//upgrader for upgrade the http server into websocket server
+// ------------------- Structs -------------------
+
+type JoinRoomMessage struct {
+	Type  string `json:"type"` // "join"
+	Email string `json:"email"`
+	Room  string `json:"room"`
+}
+
+type JoinedRoomMessage struct {
+	Type     string `json:"type"` // "joined"
+	Email    string `json:"email"`
+	SocketId string `json:"socketId"`
+}
+
+type SessionDescription struct {
+	Type string `json:"type"` // "offer" or "answer"
+	SDP  string `json:"sdp"`
+}
+
+type IncomingCall struct {
+	Type         string             `json:"type"`         // "call"
+	PeerSocketId string             `json:"peerSocketId"` // target socket
+	Offer        SessionDescription `json:"offer"`
+}
+type CallAccepted struct {
+	Type         string             `json:"type"`         // "call"
+	PeerSocketId string             `json:"peerSocketId"` // target socket
+	Answer       SessionDescription `json:"answer"`
+}
+
+// ------------------- Globals -------------------
+
+var (
+	emailToConn = make(map[string]*websocket.Conn)            // email → conn
+	connToEmail = make(map[*websocket.Conn]string)            // conn → email
+	roomToUsers = make(map[string]map[string]*websocket.Conn) // room → {email → conn}
+	connToID    = make(map[*websocket.Conn]string)            // conn → socketId
+)
 
 var upgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
 	CheckOrigin: func(r *http.Request) bool {
-		origin := r.Header.Get("Origin")
-		return origin == "http://localhost:5173" // Adjust for production
+		return true
 	},
 }
 
-var sessionConnections = make(map[string]map[*websocket.Conn]bool)
+// ------------------- Signalling -------------------
 
-// func Signaling(c *gin.Context) {
-// 	userIDInterface, exists := c.Get("userID")
-// 	if !exists {
-// 		c.JSON(http.StatusUnauthorized, gin.H{"error": "User ID not found in context, unauthorized"})
-// 		return
-// 	}
-
-// 	userID, ok := userIDInterface.(uint)
-// 	if !ok {
-// 		if userIDFloat, okFloat := userIDInterface.(float64); okFloat {
-// 			userID = uint(userIDFloat)
-// 		} else {
-// 			c.JSON(http.StatusInternalServerError, gin.H{"error": "User ID in context is of an unexpected type"})
-// 			return
-// 		}
-// 	}
-// 	sessionCode := c.Query("session_code")
-// 	if sessionCode == "" {
-// 		c.JSON(http.StatusBadRequest, gin.H{"error": "Session code is required"})
-// 		return
-// 	}
-
-// 	// Check if session exists and belongs to user
-// 	var session models.Session
-// 	err := initializers.DB.
-// 		Joins("JOIN projects ON projects.id = sessions.project_id").
-// 		Joins("JOIN studios ON studios.id = projects.studio_id").
-// 		Where("sessions.session_code = ? AND studios.user_id = ? AND sessions.ended_at IS NULL", sessionCode, userID).
-// 		First(&session).Error
-
-// 	if err != nil {
-// 		if err == gorm.ErrRecordNotFound {
-// 			c.JSON(http.StatusNotFound, gin.H{"error": "Session not found or not owned by user"})
-// 		} else {
-// 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "message": "Failed to retrieve session"})
-// 		}
-// 		return
-// 	}
-
-// 	// Upgrade HTTP to WebSocket
-// 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
-// 	if err != nil {
-// 		log.Printf("WebSocket upgrade failed: %v", err)
-// 		return // Cannot write JSON after upgrade attempt
-// 	}
-
-// 	// Register connection
-// 	if _, exists := sessionConnections[sessionCode]; !exists {
-// 		sessionConnections[sessionCode] = make(map[*websocket.Conn]bool)
-// 	}
-// 	sessionConnections[sessionCode][conn] = true
-
-// 	defer func() {
-// 		conn.Close()
-// 		delete(sessionConnections[sessionCode], conn)
-// 		if len(sessionConnections[sessionCode]) == 0 {
-// 			delete(sessionConnections, sessionCode)
-// 		}
-// 	}()
-
-// 	// Start reading messages
-// 	for {
-// 		_, message, err := conn.ReadMessage()
-// 		if err != nil {
-// 			log.Printf("WebSocket read error: %v", err)
-// 			break
-// 		}
-
-// 		var msg map[string]interface{}
-// 		if err := json.Unmarshal(message, &msg); err != nil {
-// 			log.Printf("Invalid WebSocket message: %v", err)
-// 			continue
-// 		}
-
-// 		// Broadcast to all other clients in session
-// 		for otherConn := range sessionConnections[sessionCode] {
-// 			if otherConn != conn {
-// 				if err := otherConn.WriteJSON(msg); err != nil {
-// 					log.Printf("WebSocket write error: %v", err)
-// 					// Optionally remove failed connection
-// 				}
-// 			}
-// 		}
-// 	}
-// }
-
-func Signaling(c *gin.Context) {
-	userIDInterface, exists := c.Get("userID")
-	if !exists {
-		c.String(http.StatusUnauthorized, "Unauthorized: user ID missing")
-		return
-	}
-
-	userID, ok := userIDInterface.(uint)
-	if !ok {
-		if f, ok := userIDInterface.(float64); ok {
-			userID = uint(f)
-		} else {
-			c.String(http.StatusInternalServerError, "User ID type is invalid")
-			return
-		}
-	}
-
-	sessionCode := c.Query("session_code")
-	if sessionCode == "" {
-		c.String(http.StatusBadRequest, "Missing session_code query param")
-		return
-	}
-
-	var session models.Session
-	err := initializers.DB.
-		Joins("JOIN projects ON projects.id = sessions.project_id").
-		Joins("JOIN studios ON studios.id = projects.studio_id").
-		Where("sessions.session_code = ? AND studios.user_id = ? AND sessions.ended_at IS NULL", sessionCode, userID).
-		First(&session).Error
-
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.String(http.StatusNotFound, "Session not found or not owned by user")
-			return
-		}
-		c.String(http.StatusInternalServerError, "Database error: "+err.Error())
-		return
-	}
-
+func Signalling(c *gin.Context) {
 	conn, err := upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
-		log.Printf("WebSocket upgrade failed: %v", err)
+		log.Println("Upgrade error:", err)
 		return
 	}
 
-	if _, exists := sessionConnections[sessionCode]; !exists {
-		sessionConnections[sessionCode] = make(map[*websocket.Conn]bool)
-	}
-	sessionConnections[sessionCode][conn] = true
+	socketId := uuid.NewString()
+	connToID[conn] = socketId
 
 	defer func() {
-		delete(sessionConnections[sessionCode], conn)
-		if len(sessionConnections[sessionCode]) == 0 {
-			delete(sessionConnections, sessionCode)
-		}
+		// Cleanup on disconnect
 		conn.Close()
-	}()
+		email := connToEmail[conn]
+		delete(connToID, conn)
+		delete(connToEmail, conn)
+		delete(emailToConn, email)
 
-	for {
-		_, msgBytes, err := conn.ReadMessage()
-		if err != nil {
-			log.Printf("WebSocket read error: %v", err)
-			break
-		}
-
-		var msg map[string]interface{}
-		if err := json.Unmarshal(msgBytes, &msg); err != nil {
-			log.Printf("Invalid JSON in message: %v", err)
-			continue
-		}
-
-		for otherConn := range sessionConnections[sessionCode] {
-			if otherConn != conn {
-				if err := otherConn.WriteJSON(msg); err != nil {
-					log.Printf("Write error: %v", err)
-					otherConn.Close()
-					delete(sessionConnections[sessionCode], otherConn)
+		for _, users := range roomToUsers {
+			for e, c := range users {
+				if c == conn {
+					delete(users, e)
 				}
 			}
 		}
+
+		log.Printf("⚡ Connection closed: %s", email)
+	}()
+
+	for {
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			log.Println("Read error:", err)
+			break
+		}
+
+		// Try parsing join message first
+		var joinMsg JoinRoomMessage
+		if err := json.Unmarshal(msg, &joinMsg); err == nil && joinMsg.Type == "join" {
+			handleJoin(conn, joinMsg)
+			continue
+		}
+
+		// Try parsing call message
+		var callMsg IncomingCall
+		if err := json.Unmarshal(msg, &callMsg); err == nil && callMsg.Type == "call" {
+			handleCall(conn, callMsg)
+			continue
+		}
+		var acceptMsg CallAccepted
+		if err := json.Unmarshal(msg, &acceptMsg); err == nil && acceptMsg.Type == "callAccepted" {
+			handleCallAccept(conn, acceptMsg)
+			continue
+		}
+
+		log.Println("Unknown message type or JSON parse failed:", string(msg))
 	}
 }
 
-func CreateSession(c *gin.Context) {
-	userIDInterface, exists := c.Get("userID")
+// ------------------- Handlers -------------------
+
+func handleJoin(conn *websocket.Conn, joinMsg JoinRoomMessage) {
+	fmt.Printf("%s wants to join room %s\n", joinMsg.Email, joinMsg.Room)
+
+	emailToConn[joinMsg.Email] = conn
+	connToEmail[conn] = joinMsg.Email
+
+	// Add to room mapping
+	if _, ok := roomToUsers[joinMsg.Room]; !ok {
+		roomToUsers[joinMsg.Room] = make(map[string]*websocket.Conn)
+	}
+
+	// Broadcast "joined" to other users in the room
+	notify := JoinedRoomMessage{
+		Type:     "joined",
+		Email:    joinMsg.Email,
+		SocketId: connToID[conn],
+	}
+	notifyBytes, _ := json.Marshal(notify)
+
+	for email, c := range roomToUsers[joinMsg.Room] {
+		if email == joinMsg.Email {
+			continue
+		}
+		if err := c.WriteMessage(websocket.TextMessage, notifyBytes); err != nil {
+			log.Println("Broadcast error:", err)
+			c.Close()
+			delete(roomToUsers[joinMsg.Room], email)
+		}
+	}
+
+	// Add current user to room
+	roomToUsers[joinMsg.Room][joinMsg.Email] = conn
+
+	// Confirm join to self
+	respBytes, _ := json.Marshal(joinMsg)
+	if err := conn.WriteMessage(websocket.TextMessage, respBytes); err != nil {
+		log.Println("Write error:", err)
+	}
+}
+
+func handleCall(conn *websocket.Conn, callMsg IncomingCall) {
+	fmt.Printf("📞 Incoming call from %s to %s\n", connToID[conn], callMsg.PeerSocketId)
+
+	// Find target connection
+	var targetConn *websocket.Conn
+	for c, id := range connToID {
+		if id == callMsg.PeerSocketId {
+			targetConn = c
+			break
+		}
+	}
+
+	if targetConn != nil {
+		// Forward the offer
+		response := IncomingCall{
+			Type:         "incomingCall",
+			PeerSocketId: connToID[conn], // sender's socketId
+			Offer:        callMsg.Offer,
+		}
+		respBytes, _ := json.Marshal(response)
+
+		if err := targetConn.WriteMessage(websocket.TextMessage, respBytes); err != nil {
+			log.Println("Forward error:", err)
+			targetConn.Close()
+		}
+	} else {
+		log.Println("Target socket not found:", callMsg.PeerSocketId)
+	}
+}
+func handleCallAccept(conn *websocket.Conn, acceptMsg CallAccepted) {
+	fmt.Printf("📞 Incoming call from %s to %s\n", connToID[conn], acceptMsg.PeerSocketId)
+
+	// Find target connection
+	var targetConn *websocket.Conn
+	for c, id := range connToID {
+		if id == acceptMsg.PeerSocketId {
+			targetConn = c
+			break
+		}
+	}
+
+	if targetConn != nil {
+		// Forward the offer
+		response := CallAccepted{
+			Type:         "callAccepted",
+			PeerSocketId: connToID[conn], // sender's socketId
+			Answer:       acceptMsg.Answer,
+		}
+		respBytes, _ := json.Marshal(response)
+
+		if err := targetConn.WriteMessage(websocket.TextMessage, respBytes); err != nil {
+			log.Println("Forward error:", err)
+			targetConn.Close()
+		}
+	} else {
+		log.Println("Target socket not found:", acceptMsg.PeerSocketId)
+	}
+}
+
+func GetOrCreateSession(c *gin.Context) {
+	// ✅ User must be authenticated, but we don't tie session to user
+	_, exists := c.Get("userID")
 	if !exists {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "User ID not found in context, unauthorized"})
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
 		return
 	}
 
-	userID, ok := userIDInterface.(uint)
-	if !ok {
-		if userIDFloat, okFloat := userIDInterface.(float64); okFloat {
-			userID = uint(userIDFloat)
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "User ID in context is of an unexpected type"})
-			return
-		}
-	}
-
-	projectIdStr := c.Param("projectId")
-	if projectIdStr == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Project ID not provided"})
-		return
-	}
-
-	projectId, err := strconv.ParseUint(projectIdStr, 10, 32)
+	studioIdStr := c.Param("studioId")
+	studioId, err := strconv.ParseUint(studioIdStr, 10, 32)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid project ID"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid studio ID"})
 		return
 	}
 
-	// Verify project exists and belongs to user
-	var project models.Project
+	// 🔍 Check if session already exists for this studio
+	var session models.Session
 	err = initializers.DB.
-		Joins("JOIN studios ON studios.id = projects.studio_id").
-		Where("projects.id = ? AND studios.user_id = ? AND projects.deleted_at IS NULL", projectId, userID).
-		First(&project).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			c.JSON(http.StatusNotFound, gin.H{"error": "Project not found or not owned by user"})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "message": "Failed to retrieve project"})
+		Where("studio_id = ? AND ended_at IS NULL", studioId).
+		First(&session).Error
+
+	if err == nil {
+		// ✅ Active session exists → reuse it
+		c.JSON(http.StatusOK, gin.H{
+			"message":      "Active session found",
+			"session_code": session.SessionCode,
+		})
 		return
 	}
 
-	// Generate unique session code
+	if err != gorm.ErrRecordNotFound {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+
+	// ❌ No active session → create new one
 	sessionCode, err := generateRandomString(12)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "message": "Failed to generate session code"})
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate session code"})
 		return
 	}
 
-	// Create session
-	session := models.Session{
-		ProjectID:   uint(projectId),
+	newSession := models.Session{
+		StudioID:    uint(studioId),
 		SessionCode: sessionCode,
-		StartedAt:   &time.Time{},
 	}
-	*session.StartedAt = time.Now()
+	now := time.Now()
+	newSession.StartedAt = &now
 
-	err = initializers.DB.Create(&session).Error
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error(), "message": "Failed to create session"})
+	if err := initializers.DB.Create(&newSession).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create session"})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":      "Session created successfully",
+		"message":      "New session created",
 		"session_code": sessionCode,
 	})
 }
 
-// var secretKey = os.Getenv("SECRET_KEY")
 var googleOauthConfig *oauth2.Config
 var oauthStateString = "randomstatestring" // In production, generate a random, non-guessable string
 
@@ -489,26 +503,6 @@ func GoogleCallback(c *gin.Context) {
 	// Set the token in an HTTP-only cookie
 	c.SetCookie("auth_token", tokenString, 3600*72, "/", "localhost", false, true)
 
-	// Create a response struct to exclude the Password field
-	// type UserResponse struct {
-	// 	ID       uint   `json:"id"`
-	// 	Email    string `json:"email"`
-	// 	Username string `json:"username"`
-	// }
-
-	// userResponse := UserResponse{
-	// 	ID:       user.ID,
-	// 	Email:    user.Email,
-	// 	Username: user.Username,
-	// }
-
-	// Return user data for frontend to update state
-	// c.JSON(http.StatusOK, gin.H{
-	// 	"message": "Google login successful",
-	// 	"user":    userResponse,
-	// })
-
-	// Redirect to frontend dashboard
 	c.Redirect(http.StatusTemporaryRedirect, "http://localhost:5173/dashboard/home")
 }
 

@@ -6,7 +6,7 @@ import { Hint } from '../Hint'
 
 const MyStudioNavbar = () => {
   return (
-    <nav className='flex  items-center px-4 md:px-6 py-3 bg-opacity-0 backdrop-blur-md shadow-lg '>
+   <nav className="flex items-center px-4 md:px-6 py-3 bg-[rgba(0,0,0,0.5)] backdrop-blur-md shadow-lg z-10">
       <Hint label='back to dashboard' side='right'>
         <NavLink to="/dashboard">
         <ChevronLeftIcon className='text-white' size={20}/>

@@ -1,5 +1,5 @@
 import axios, { AxiosError } from 'axios';
-import React, { createContext, useContext, useState, useEffect, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, type ReactNode, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from "sonner";
 
@@ -19,6 +19,14 @@ interface Projects {
   id: number;
   title: string;
   created_at: Date;
+}
+
+interface StudioProps {
+  ID:Number
+  studio_name:String
+  CreatedAt : Date
+  DeletedAt:null
+  UpdatedAt:Date
 }
 
 interface AuthContextType {
@@ -41,7 +49,7 @@ interface AuthContextType {
   permanentlyRemovedProject: (projectId: number) => Promise<void>;
   restoreProject: (projectId: number) => Promise<void>;
   renameProject: (projectId: number, title: string) => Promise<void>;
-  createSession: (projectId: number) => Promise<void>;
+  createSession: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -55,10 +63,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [studioName, setStudioName] = useState<string | null>(null);
+  const [studio, setStudio] = useState<StudioProps>()
   const [projects, setProjects] = useState<Projects[]>([]);
   const [removedProjects, setRemovedProjects] = useState<RemovedProjects[]>([]);
   const [sessionCode, setSessionCode] = useState<string | null>(null); // Add sessionCode state
   const navigate = useNavigate();
+
   const apiBaseUrl = import.meta.env.VITE_URL || "http://localhost:8080";
 
   const checkAuthStatus = async () => {
@@ -82,6 +92,10 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         withCredentials: true,
       });
       setStudioName(response.data.studio.studio_name);
+      setStudio(response.data.studio)
+      console.log("id:", response.data.studio.ID)
+      console.log("studio", response.data.studio)
+
       return response.data;
     } catch (error: any) {
       console.error("Error fetching studio:", error);
@@ -94,6 +108,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         withCredentials: true,
       });
       setProjects(response.data.projects);
+
       return response.data;
     } catch (error: any) {
       console.error("Error fetching projects:", error);
@@ -116,8 +131,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     checkAuthStatus();
     getMyStudio();
     getProjects();
+  
     getRemovedProjects();
   }, []);
+
+
 
   const login = async (email: string, password: string): Promise<boolean> => {
     setLoading(true);
@@ -205,7 +223,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
 
   const createProject = async () => {
     try {
-      const response = await axios.post(`${apiBaseUrl}/project/create`, null, {
+      await axios.post(`${apiBaseUrl}/project/create`, null, {
         withCredentials: true,
       });
       toast.success("Project created successfully");
@@ -263,16 +281,14 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     }
   };
 
-  const createSession = async (projectId: number) => {
+  const createSession = async () => {
     try {
       setLoading(true);
-      const response = await axios.post<{ session_code: string }>(
-        `${apiBaseUrl}/session/create/${projectId}`,
-        {},
+      const response = await axios.get<{ session_code: string }>(
+        `${apiBaseUrl}/session/create/${studio?.ID}`,
         { withCredentials: true }
       );
       setSessionCode(response.data.session_code); // Store sessionCode
-      toast.success("Session created successfully");
       navigate(`/studio/${studioName}`, { state: { sessionCode: response.data.session_code } });
     } catch (error) {
       const axiosError = error as AxiosError<{ message?: string; error?: string }>;
@@ -283,6 +299,15 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     }
   };
 
+
+  
+  useEffect(()=>{
+    console.log("no i am not done yet")
+    if(studio?.ID){
+      console.log("yeah i am done")
+       createSession();
+    }
+  },[])
   return (
     <AuthContext.Provider
       value={{

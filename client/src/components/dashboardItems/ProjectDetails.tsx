@@ -42,12 +42,8 @@ const ProjectDetails = () => {
   };
 
   const handleCreateSession = async () => {
-    if (!projectId) {
-      toast.error("No project selected");
-      return;
-    }
     try {
-      await createSession(Number(projectId));
+      await createSession();
     } catch (err) {
       toast.error("Failed to create session");
     }

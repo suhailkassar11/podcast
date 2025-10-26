@@ -54,6 +54,7 @@ import Home from "./components/dashboardItems/Home";
 import MyStudio from "./components/myStudio/MyStudio";
 import RemovedProjects from "./components/dashboardItems/RemovedProjects";
 import ProjectDetails from "./components/dashboardItems/ProjectDetails";
+import VideoScreen from "./components/myStudio/VideoScreen";
 
 const App = () => {
   return (
@@ -73,8 +74,9 @@ const App = () => {
         </Route>
 
         {/* MyStudio */}
-        <Route path="studio/:studioName" element={<MyStudio />} />
       </Route>
+      <Route path="studio/:studioName" element={<MyStudio />}/>
+      <Route path="studio/:studioName/room/:room" element={<VideoScreen/>}/>
 
       {/* Public Routes */}
       <Route path="/" element={<HeroSection />} />

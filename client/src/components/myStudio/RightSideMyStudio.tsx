@@ -121,22 +121,22 @@ const RightSideMyStudio = () => {
   };
 
   return (
-    <div className="flex bg-white/5 rounded-md w-[400px] h-[80%] p-3">
-      <div className="flex flex-col gap-3 w-full">
+    <div className="flex bg-white/5 rounded-xl w-full p-3 h-full">
+      <div className="flex flex-col justify-center  gap-3 w-full">
         {/* Camera Window */}
-        <div className="bg-white/10 flex flex-col h-full rounded-md items-center justify-center">
+        <div className="bg-white/10 flex flex-col h-fit rounded-md items-center justify-center">
           {cameraOn ? (
             <div className="flex flex-col items-center gap-2 w-full">
               <video
                 ref={videoRef}
                 autoPlay
                 playsInline
-                className="w-full h-48 rounded-md bg-black object-cover"
+                className="w-full h-70 rounded-md bg-black object-cover"
               />
             </div>
           ) : (
             <div className="flex flex-col items-center gap-2 w-full">
-              <div className="bg-black w-full h-48 rounded-md flex items-center justify-center">
+              <div className="bg-black w-full h-70 rounded-md flex items-center justify-center">
                 <span className="text-white text-lg">Camera is off</span>
               </div>
             </div>
